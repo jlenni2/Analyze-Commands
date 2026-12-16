@@ -89,7 +89,7 @@ public sealed class BoundaryPolygon
     }
 
     /// <summary>
-    /// Clip the straight line start-end to the boundary.
+    /// Clip the straight line start-end to this boundary alone.
     /// Method: find every place the line crosses a boundary edge (as a fraction t along
     /// the line), sort those, then test the midpoint of each piece between crossings.
     /// Pieces whose midpoint is inside are inside. This handles concave boundaries and
@@ -101,31 +101,19 @@ public sealed class BoundaryPolygon
             return new ClipResult { Spans = Array.Empty<InsideSpan>() };
 
         var cuts = new List<double> { 0.0, 1.0 };
+        AddCrossings(start, end, cuts);
+        return ClipMath.BuildSpans(start, end, cuts, Contains);
+    }
+
+    /// <summary>Add the fractions t where line start-end crosses this boundary's edges.</summary>
+    internal void AddCrossings(PlanPoint start, PlanPoint end, List<double> cuts)
+    {
+        if (BoxMisses(start, end)) return;
         for (int i = 0, j = _v.Length - 1; i < _v.Length; j = i++)
         {
             if (TryIntersect(start, end, _v[j], _v[i], out double t))
                 cuts.Add(t);
         }
-        cuts.Sort();
-
-        var spans = new List<InsideSpan>();
-        for (int k = 0; k < cuts.Count - 1; k++)
-        {
-            double t0 = cuts[k], t1 = cuts[k + 1];
-            if (t1 - t0 <= ClipResult.ClipTolerance) continue; // duplicate cut (line hits a vertex)
-
-            double tm = (t0 + t1) / 2;
-            var mid = new PlanPoint(start.X + (end.X - start.X) * tm, start.Y + (end.Y - start.Y) * tm);
-            if (!Contains(mid)) continue;
-
-            // EDU: Merge with the previous span when they touch. That happens when the line
-            // passes exactly through a boundary vertex but stays inside.
-            if (spans.Count > 0 && t0 - spans[^1].T1 <= ClipResult.ClipTolerance)
-                spans[^1] = spans[^1] with { T1 = t1 };
-            else
-                spans.Add(new InsideSpan(t0, t1));
-        }
-        return new ClipResult { Spans = spans };
     }
 
     /// <summary>
@@ -153,4 +141,38 @@ public sealed class BoundaryPolygon
 
     private static bool Same(PlanPoint a, PlanPoint b) =>
         Math.Abs(a.X - b.X) < 1e-9 && Math.Abs(a.Y - b.Y) < 1e-9;
+}
+
+/// <summary>Shared clipping step used by BoundaryPolygon and BoundaryRegion.</summary>
+internal static class ClipMath
+{
+    /// <summary>
+    /// Given every crossing fraction along a line, keep the pieces whose midpoint is inside.
+    /// </summary>
+    // EDU: Func<PlanPoint, bool> is a delegate parameter: the caller passes in the
+    // "is this point inside?" test. One polygon and a combined region use different
+    // tests but share this method.
+    public static ClipResult BuildSpans(PlanPoint start, PlanPoint end, List<double> cuts, Func<PlanPoint, bool> contains)
+    {
+        cuts.Sort();
+        var spans = new List<InsideSpan>();
+        for (int k = 0; k < cuts.Count - 1; k++)
+        {
+            double t0 = cuts[k], t1 = cuts[k + 1];
+            if (t1 - t0 <= ClipResult.ClipTolerance) continue; // duplicate cut (line hits a vertex)
+
+            double tm = (t0 + t1) / 2;
+            var mid = new PlanPoint(start.X + (end.X - start.X) * tm, start.Y + (end.Y - start.Y) * tm);
+            if (!contains(mid)) continue;
+
+            // EDU: Merge with the previous span when they touch. That happens when the line
+            // passes exactly through a boundary vertex but stays inside, or crosses from one
+            // overlapping boundary into another.
+            if (spans.Count > 0 && t0 - spans[^1].T1 <= ClipResult.ClipTolerance)
+                spans[^1] = spans[^1] with { T1 = t1 };
+            else
+                spans.Add(new InsideSpan(t0, t1));
+        }
+        return new ClipResult { Spans = spans };
+    }
 }

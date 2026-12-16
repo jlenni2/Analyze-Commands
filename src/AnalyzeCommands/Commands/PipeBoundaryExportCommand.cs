@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using AnalyzeCommands.PipeExport;
 using Autodesk.AutoCAD.DatabaseServices;
 using Autodesk.AutoCAD.EditorInput;
@@ -12,12 +13,18 @@ namespace AnalyzeCommands.Commands;
 
 public class PipeBoundaryExportCommand
 {
+    // EDU: A static field lives as long as AutoCAD runs (not per command call), so the
+    // confirm prompt can offer last time's answer as its default.
+    private static string _lastChoice = "Yes";
+
     /// <summary>
-    /// PIPEBOUNDEXPORT: pick a closed polyline, export every gravity and pressure
-    /// network part inside it to Excel, with pipes clipped at the boundary.
-    /// Read-only: the drawing is not modified.
+    /// PIPEBOUNDEXPORT: select one or more closed polylines (and optional exclusion areas),
+    /// export every gravity and pressure network part inside to Excel, with pipes clipped
+    /// at the boundaries. Read-only: the drawing is not modified.
     /// </summary>
-    [CommandMethod("ANALYZE", "PIPEBOUNDEXPORT", CommandFlags.Modal)]
+    // EDU: UsePickSet lets the command use objects selected BEFORE it started
+    // (the "pickfirst" selection), the way ERASE or MOVE do.
+    [CommandMethod("ANALYZE", "PIPEBOUNDEXPORT", CommandFlags.Modal | CommandFlags.UsePickSet)]
     public void Run()
     {
         var doc = AcApp.DocumentManager.MdiActiveDocument;
@@ -29,17 +36,45 @@ public class PipeBoundaryExportCommand
         // and after lets the command prove it didn't modify the drawing.
         int dbmodBefore = Convert.ToInt32(AcApp.GetSystemVariable("DBMOD"));
 
-        // ---- Pick the boundary --------------------------------------------------
-        var peo = new PromptEntityOptions("\nSelect a closed polyline as the boundary: ");
-        // EDU: AddAllowedClass(type, true) accepts only that exact class. Picking anything
-        // else prints the reject message and asks again, without ending the command.
-        peo.SetRejectMessage("\nOnly polylines (PLINE) can be used as the boundary. Pick a polyline.");
-        peo.AddAllowedClass(typeof(Polyline), true);
-        var per = ed.GetEntity(peo);
-        if (per.Status != PromptStatus.OK) return;
+        // ---- 1. Boundaries: pre-selected polylines, or ask -------------------------
+        var includeIds = new List<ObjectId>();
+        var implied = ed.SelectImplied();
+        if (implied.Status == PromptStatus.OK)
+        {
+            includeIds = KeepPolylines(implied.Value.GetObjectIds(), ed);
+            ed.SetImpliedSelection(Array.Empty<ObjectId>()); // clear the grips
+            if (includeIds.Count > 0)
+                ed.WriteMessage($"\nUsing {includeIds.Count} pre-selected polyline(s) as boundaries.");
+        }
+        if (includeIds.Count == 0)
+        {
+            var ids = Select(ed,
+                "\nSelect boundary polylines (pick, window or crossing; Shift+click removes): ",
+                allowEmpty: false);
+            if (ids == null) return;
+            includeIds = KeepPolylines(ids, ed);
+            if (includeIds.Count == 0)
+            {
+                ed.WriteMessage("\nNo polylines selected. Boundaries must be closed polylines (PLINE).");
+                return;
+            }
+        }
 
-        // ---- Collect (read-only transaction) ------------------------------------
+        // ---- 2. Exclusion areas (optional) ------------------------------------------
+        var excludeIds = new List<ObjectId>();
+        var exIds = Select(ed, "\nSelect exclusion areas to cut out, or press Enter for none: ", allowEmpty: true);
+        if (exIds == null) return; // Esc cancels the command
+        if (exIds.Length > 0)
+        {
+            excludeIds = KeepPolylines(exIds, ed);
+            int overlap = excludeIds.RemoveAll(includeIds.Contains);
+            if (overlap > 0)
+                ed.WriteMessage($"\n{overlap} polyline(s) were already boundaries and are not used as exclusions.");
+        }
+
+        // ---- 3. Collect (read-only transaction) ------------------------------------
         ExportResult result;
+        var exportedIds = new List<ObjectId>();
         try
         {
             // EDU: A Transaction groups database access. Objects opened through it are
@@ -47,7 +82,7 @@ public class PipeBoundaryExportCommand
             // Commit (rather than Abort) is used because, with nothing changed, it does
             // nothing to the drawing and is the cheaper way to end a transaction.
             using var tr = db.TransactionManager.StartTransaction();
-            result = PipeBoundaryCollector.Collect(db, tr, per.ObjectId);
+            result = PipeBoundaryCollector.Collect(db, tr, includeIds, excludeIds, exportedIds);
             tr.Commit();
         }
         catch (System.Exception ex)
@@ -58,33 +93,64 @@ public class PipeBoundaryExportCommand
             return;
         }
 
-        if (result.Sheets.Count == 0)
-        {
-            // The boundary was rejected; the reason is in Warnings.
-            foreach (var w in result.Warnings) ed.WriteMessage($"\n{w}");
-            return;
-        }
+        foreach (var w in result.Warnings) ed.WriteMessage($"\nNote: {w}");
+        if (result.Sheets.Count == 0) return; // no usable boundary; the reason is in Warnings
 
         int partCount = result.Sheets.Sum(s => s.Rows.Count);
-        ed.WriteMessage($"\nFound {partCount} pipe network part(s) inside the boundary.");
         if (partCount == 0)
         {
-            foreach (var w in result.Warnings) ed.WriteMessage($"\nNote: {w}");
-            ed.WriteMessage("\nNothing to export.");
+            ed.WriteMessage("\nNo pipe network parts found inside the boundaries. Nothing to export.");
             return;
         }
+        ed.WriteMessage("\nFound: " + string.Join(", ",
+            result.Sheets.Where(s => s.Rows.Count > 0).Select(s => $"{s.Rows.Count} {s.Name.ToLowerInvariant()}")));
 
-        // ---- Output path: Downloads folder, timestamped -------------------------
-        // Temporary: a save dialog comes back in a later version. The timestamp means a
-        // previous export that's still open in Excel never blocks a new one.
-        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
-        string outPath = Path.Combine(downloads,
-            $"{Path.GetFileNameWithoutExtension(doc.Name)}_PipeExport_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx");
-
-        // ---- Write ----------------------------------------------------------------
+        // ---- 4. Highlight what was found and confirm -----------------------------------
+        string choice;
+        SetHighlight(db, exportedIds, on: true);
         try
         {
-            Directory.CreateDirectory(downloads);
+            var pko = new PromptKeywordOptions($"\nExport {partCount} highlighted part(s)?");
+            pko.Keywords.Add("Yes");
+            pko.Keywords.Add("Open");   // export, then open the file in Excel
+            pko.Keywords.Add("No");
+            pko.Keywords.Default = _lastChoice;
+            pko.AllowNone = true;       // Enter takes the default
+            var pkr = ed.GetKeywords(pko);
+            if (pkr.Status == PromptStatus.Cancel) return;
+            choice = pkr.Status == PromptStatus.None || string.IsNullOrEmpty(pkr.StringResult)
+                ? _lastChoice : pkr.StringResult;
+        }
+        finally
+        {
+            // EDU: "finally" runs whether the try block finishes, returns early or throws,
+            // so the highlight is always cleared, even if the user presses Esc.
+            SetHighlight(db, exportedIds, on: false);
+        }
+        if (choice == "No") return;
+        _lastChoice = choice;
+
+        // ---- 5. Where to save: dialog opens in the drawing's folder ------------------------
+        string drawingName = Path.GetFileNameWithoutExtension(doc.Name);
+        var pso = new PromptSaveFileOptions("\nSave pipe export as")
+        {
+            Filter = "Excel Workbook (*.xlsx)|*.xlsx",
+            InitialFileName = $"{drawingName}_PipeExport_{DateTime.Now:yyyyMMdd}.xlsx",
+        };
+        // A drawing that was never saved has no folder yet; start in Documents instead.
+        string? folder = doc.IsNamedDrawing ? Path.GetDirectoryName(db.Filename) : null;
+        pso.InitialDirectory = !string.IsNullOrEmpty(folder)
+            ? folder
+            : Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+
+        var pfr = ed.GetFileNameForSave(pso);
+        if (pfr.Status != PromptStatus.OK) return;
+        string outPath = pfr.StringResult;
+        if (!outPath.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)) outPath += ".xlsx";
+
+        // ---- 6. Write ------------------------------------------------------------------
+        try
+        {
             ExcelExporter.Write(outPath, result);
         }
         // EDU: Catch order matters: FileNotFoundException is a kind of IOException, so the
@@ -92,24 +158,91 @@ public class PipeBoundaryExportCommand
         catch (FileNotFoundException ex)
         {
             ed.WriteMessage($"\nA support DLL failed to load: {ex.FileName ?? ex.Message}" +
-                            $"\nMake sure every DLL from the build output folder is next to AnalyzeCommands.dll.");
+                            "\nMake sure every DLL from the build output folder is next to AnalyzeCommands.dll.");
             return;
         }
         catch (IOException ex)
         {
-            ed.WriteMessage($"\nCould not write {outPath}. Is a file with that name open in Excel?\n({ex.Message})");
+            ed.WriteMessage($"\nCould not write {outPath}. Is that file open in Excel? Close it and run the command again.\n({ex.Message})");
             return;
         }
 
-        // ---- Report -------------------------------------------------------------------
-        foreach (var w in result.Warnings) ed.WriteMessage($"\nNote: {w}");
-        foreach (var (label, value) in result.Summary.Where(s => s.Label.Contains("exported") || s.Label.StartsWith("Time")))
+        // ---- 7. Report -------------------------------------------------------------------
+        foreach (var (label, value) in result.Summary.Where(s => s.Label.StartsWith("Time")))
             ed.WriteMessage($"\n  {label}: {value}");
         ed.WriteMessage($"\nExport saved: {outPath}");
+
+        if (choice == "Open")
+        {
+            try
+            {
+                // EDU: UseShellExecute = true asks Windows to open the file with its default
+                // program (Excel for .xlsx), the same as double-clicking it.
+                Process.Start(new ProcessStartInfo(outPath) { UseShellExecute = true });
+            }
+            catch (System.Exception ex)
+            {
+                ed.WriteMessage($"\nSaved, but could not open it automatically: {ex.Message}");
+            }
+        }
 
         int dbmodAfter = Convert.ToInt32(AcApp.GetSystemVariable("DBMOD"));
         if (dbmodAfter != dbmodBefore)
             ed.WriteMessage("\nWARNING: the drawing was flagged as changed during the export. " +
                             "Run UNDO once to restore it, and please report this.");
+    }
+
+    /// <summary>
+    /// Ask for a selection. Returns null if the user pressed Esc; an empty array if
+    /// <paramref name="allowEmpty"/> and they pressed Enter without selecting.
+    /// </summary>
+    private static ObjectId[]? Select(Editor ed, string message, bool allowEmpty)
+    {
+        // EDU: GetSelection gives the standard AutoCAD selection: pick, window, crossing,
+        // fence, Shift+click to remove, R/A to switch Remove/Add mode, Enter to finish.
+        var pso = new PromptSelectionOptions
+        {
+            MessageForAdding = message,
+            MessageForRemoval = "\nSelect objects to remove: ",
+        };
+        var res = ed.GetSelection(pso);
+        return res.Status switch
+        {
+            PromptStatus.OK => res.Value.GetObjectIds(),
+            // Enter with nothing selected comes back as Error, not None.
+            PromptStatus.Error or PromptStatus.None when allowEmpty => Array.Empty<ObjectId>(),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// Keep only polylines (LWPOLYLINE) and say how many other objects were ignored.
+    /// Whether each polyline is closed is checked later, with a warning per rejected one.
+    /// </summary>
+    private static List<ObjectId> KeepPolylines(ObjectId[] ids, Editor ed)
+    {
+        // EDU: ObjectClass tells an object's type without opening it, so this check needs
+        // no transaction. IsDerivedFrom also accepts classes based on Polyline.
+        var polylineClass = RXObject.GetClass(typeof(Polyline));
+        var keep = ids.Where(id => id.ObjectClass.IsDerivedFrom(polylineClass)).Distinct().ToList();
+        int ignored = ids.Length - keep.Count;
+        if (ignored > 0)
+            ed.WriteMessage($"\n{ignored} object(s) ignored: only polylines (PLINE) can be boundaries.");
+        return keep;
+    }
+
+    /// <summary>
+    /// Turn the selection-style highlight on or off. Display only: nothing in the
+    /// drawing database changes, so the drawing is not marked as modified.
+    /// </summary>
+    private static void SetHighlight(Database db, List<ObjectId> ids, bool on)
+    {
+        using var tr = db.TransactionManager.StartTransaction();
+        foreach (var id in ids)
+        {
+            if (tr.GetObject(id, OpenMode.ForRead) is not Entity ent) continue;
+            if (on) ent.Highlight(); else ent.Unhighlight();
+        }
+        tr.Commit();
     }
 }

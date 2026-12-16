@@ -6,18 +6,24 @@ Target: Civil 3D 2025 on the .NET 10 update line (Civil 3D 2025.2.7 or later), `
 ## Commands
 
 ### PIPEBOUNDEXPORT
-Pick a closed polyline. Every gravity and pressure network part inside it is exported to an .xlsx file:
+1. Select one or more closed polylines as boundaries (pick, window or crossing; Shift+click removes).
+   Polylines selected before starting the command are used directly.
+2. Optionally select exclusion areas to cut out (Enter for none).
+3. The parts found are highlighted. Answer `Yes` to export, `Open` to export and open in Excel, `No` to cancel.
+4. Choose the file name and location (starts in the drawing's folder).
+
+Every gravity and pressure network part inside is exported to an .xlsx file:
 
 | Sheet | Contents |
 |---|---|
-| Summary | Quantity tables by utility (Storm / Sanitary / Water) and style: LF per pipe size, structure counts and depths, pressure parts. Then warnings and export details |
+| Summary | Boundaries used; quantity tables by utility (Storm / Sanitary / Water) and style: LF per pipe size, structure counts and depths, pressure parts; with several boundaries, the same per boundary. Then warnings and export details |
 | Pipes, Structures, Pressure Pipes, Fittings, Appurtenances | Readable report: chosen columns, plain headers, angles in degrees |
 | ... - All Data | Every property and part data field collected, for anything the report leaves out |
 
 The utility category comes from the **style name**, by keyword (`StyleClassifier.cs`). Styles that
 match nothing are listed under the first Summary table so the keywords can be extended.
 
-The export is saved to your Downloads folder as `<drawing>_PipeExport_<date>_<time>.xlsx`.
+Overlapping boundaries count each part once in the totals; the per-boundary tables give each boundary its own share.
 
 - **Clipped values** sit next to the originals. Calculated cells are shaded yellow and carry an Excel note with the original value.
 - **Status** column: Inside, Clipped at start/end, Passes through, Multiple crossings, or Curved (curved pipes are flagged, not clipped).
@@ -43,6 +49,7 @@ src/AnalyzeCommands/
   PipeExport/
     PolylineBoundaryBuilder.cs   Polyline -> list of points (arcs split into short pieces)
     BoundaryPolygon.cs           Pure geometry: point-in-polygon and line clipping (no AutoCAD code)
+    BoundaryRegion.cs            Several boundaries + exclusion areas treated as one shape
     PipeBoundaryCollector.cs     Finds network parts, clips pipes, builds the rows
     PropertyHarvester.cs         Reflection: reads every Civil 3D property and part data field
     StyleClassifier.cs           Style name -> Storm / Sanitary / Water (edit keywords here)

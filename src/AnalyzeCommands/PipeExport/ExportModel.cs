@@ -22,7 +22,17 @@ public sealed class ExportRow
 
     public void Set(ColumnGroup group, string column, object? value, string? note = null) =>
         Cells[column] = new ExportCell(group, value, note);
+
+    /// <summary>
+    /// For each boundary this part falls in: the pipe length inside that boundary alone
+    /// (0 for point parts like structures). Used for the per-boundary summary, not written as columns.
+    /// </summary>
+    public Dictionary<string, (double L2, double L3)> BoundaryShares { get; } = new();
 }
+
+/// <summary>One picked boundary or exclusion area, for the Summary's Boundaries table.</summary>
+public sealed record BoundaryInfo(string Name, string Kind, string Layer, string Handle,
+                                  double Area, double Perimeter, int Vertices);
 
 /// <summary>One worksheet's worth of rows.</summary>
 public sealed class ExportSheet(string name)
@@ -42,6 +52,9 @@ public sealed class ExportResult
     public List<ExportSheet> Sheets { get; } = new();
     public List<(string Label, object? Value)> Summary { get; } = new();
     public List<string> Warnings { get; } = new();
+
+    /// <summary>Every boundary and exclusion area used, in pick order.</summary>
+    public List<BoundaryInfo> Boundaries { get; } = new();
 
     /// <summary>Length unit label for headers ("ft" or "m").</summary>
     public string LengthUnit { get; set; } = "ft";

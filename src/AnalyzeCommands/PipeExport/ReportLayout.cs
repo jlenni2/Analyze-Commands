@@ -18,7 +18,7 @@ public static class ReportLayout
         {
             ["Pipes"] =
             [
-                Copy("Category"), Copy("Network"), Copy("Name"), Copy("Style"), Copy("Status"),
+                Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"), Copy("Status"),
                 Copy("Size"), Copy("Material"), Copy("Start Structure"), Copy("End Structure"),
                 Copy("Slope"),
                 Copy($"2D Length ({u})", "Length2D"), Copy($"Clipped 2D Length ({u})", "Length2D (Clipped)"),
@@ -29,7 +29,7 @@ public static class ReportLayout
             ],
             ["Structures"] =
             [
-                Copy("Category"), Copy("Network"), Copy("Name"), Copy("Style"),
+                Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"),
                 Copy("Type", "PartFamilyName"), Copy("Size", "PartSizeName"),
                 Copy("Rim Elev", "RimElevation"), Copy("Sump Elev", "SumpElevation"),
                 Copy($"Depth ({u})", "Depth (Rim to Sump)"),
@@ -38,7 +38,7 @@ public static class ReportLayout
             ],
             ["Pressure Pipes"] =
             [
-                Copy("Category"), Copy("Network"), Copy("Name"), Copy("Style"), Copy("Status"),
+                Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"), Copy("Status"),
                 Copy("Size"), Copy("Material"),
                 Copy($"2D Length ({u})", "Length2D"), Copy($"Clipped 2D Length ({u})", "Length2D (Clipped)"),
                 Copy($"3D Length ({u})", "Length3D"), Copy($"Clipped 3D Length ({u})", "Length3D (Clipped)"),
@@ -71,7 +71,7 @@ public static class ReportLayout
 
     private static ReportColumn[] PointPartColumns() =>
     [
-        Copy("Category"), Copy("Network"), Copy("Name"), Copy("Style"),
+        Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"),
         Copy("Type", "PartFamilyName"), Copy("Size", "PartSizeName"), Copy("Description"),
         Copy("Insertion Elevation"), Copy("Handle"),
     ];

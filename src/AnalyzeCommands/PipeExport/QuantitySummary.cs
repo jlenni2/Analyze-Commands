@@ -29,14 +29,24 @@ public static class QuantitySummary
         var fittings = Rows(result, "Fittings");
         var appurtenances = Rows(result, "Appurtenances");
 
+        var totals = Totals(u, pipes, structures, pressurePipes, fittings, appurtenances);
         var tables = new List<SummaryTable>
         {
-            Totals(u, pipes, structures, pressurePipes, fittings, appurtenances),
+            Boundaries(u, result.Boundaries),
+            totals,
             GravityPipesBySize(u, pipes),
             StructuresByType(u, structures),
         };
         if (pressurePipes.Count + fittings.Count + appurtenances.Count > 0)
             tables.Add(PressureParts(u, pressurePipes, fittings, appurtenances));
+
+        // Per-boundary breakdown only adds anything when there is more than one boundary.
+        var areaNames = result.Boundaries.Where(b => b.Kind == "Boundary").Select(b => b.Name).ToList();
+        if (areaNames.Count > 1)
+        {
+            tables.Add(PipesByBoundary(u, areaNames, pipes.Concat(pressurePipes).ToList()));
+            tables.Add(StructuresByBoundary(u, areaNames, structures));
+        }
 
         // Styles that matched no keyword, so the keyword lists can be extended.
         var unclassified = pipes.Concat(structures).Concat(pressurePipes).Concat(fittings).Concat(appurtenances)
@@ -44,9 +54,27 @@ public static class QuantitySummary
             .Select(r => Str(r, "Style") ?? "(no style)")
             .Distinct().OrderBy(s => s).ToList();
         if (unclassified.Count > 0)
-            tables[0].Notes.Add($"Styles not recognized as Storm/Sanitary/Water: {string.Join(", ", unclassified)}. " +
+            totals.Notes.Add($"Styles not recognized as Storm/Sanitary/Water: {string.Join(", ", unclassified)}. " +
                                 "Keywords are set in StyleClassifier.cs.");
         return tables;
+    }
+
+    // ---- Boundaries used -----------------------------------------------------------
+    private static SummaryTable Boundaries(string u, List<BoundaryInfo> boundaries)
+    {
+        var t = new SummaryTable("Boundaries");
+        t.Headers.AddRange(["Name", "Use", "Layer", "Handle", $"Area (sq {u})", "Acres", $"Perimeter ({u})"]);
+        foreach (var b in boundaries)
+        {
+            // EDU: 43,560 sq ft per acre. Only meaningful for foot drawings, so metric leaves it blank.
+            object? acres = u == "ft" ? b.Area / 43560.0 : null;
+            t.Rows.Add([b.Name, b.Kind == "Boundary" ? "Include" : "Exclude", b.Layer, b.Handle, b.Area, acres, b.Perimeter]);
+        }
+        if (boundaries.Any(b => b.Kind == "Exclusion"))
+            t.Notes.Add("Parts inside an exclusion area are left out, and pipes are clipped at its edge.");
+        if (boundaries.Count(b => b.Kind == "Boundary") > 1)
+            t.Notes.Add("Where boundaries overlap, the totals count each part once.");
+        return t;
     }
 
     // ---- Table 1: totals per category ------------------------------------------
@@ -159,6 +187,47 @@ public static class QuantitySummary
             bool isPipe = g.Key.Part == "Pipe";
             t.Rows.Add([g.Key.Cat, g.Key.Style, g.Key.Part, g.Key.Type, g.Key.Size, g.Count(),
                         isPipe ? g.Sum(x => Lengths(x.Row).L2) : null, isPipe ? g.Sum(x => Lengths(x.Row).L3) : null]);
+        }
+        return t;
+    }
+
+    // ---- Per-boundary breakdown ---------------------------------------------------
+    private static SummaryTable PipesByBoundary(string u, List<string> areas, List<ExportRow> pipes)
+    {
+        var t = new SummaryTable("Pipes by boundary, style and size");
+        t.Headers.AddRange(["Boundary", "Category", "Style", "Size", "Count", $"LF 2D ({u})", $"Length 3D ({u})"]);
+        foreach (var area in areas)
+        {
+            var inArea = pipes.Where(r => r.BoundaryShares.ContainsKey(area)).ToList();
+            var groups = inArea
+                .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Size = Str(r, "Size") })
+                .OrderBy(g => CategoryOrder(g.Key.Cat)).ThenBy(g => g.Key.Style).ThenBy(g => SizeOrder(g.Key.Size));
+            foreach (var g in groups)
+                t.Rows.Add([area, g.Key.Cat, g.Key.Style, g.Key.Size, g.Count(),
+                            g.Sum(r => r.BoundaryShares[area].L2), g.Sum(r => r.BoundaryShares[area].L3)]);
+            t.BoldRows.Add(t.Rows.Count);
+            t.Rows.Add([area + " total", null, null, null, inArea.Count,
+                        inArea.Sum(r => r.BoundaryShares[area].L2), inArea.Sum(r => r.BoundaryShares[area].L3)]);
+        }
+        t.Notes.Add("Each boundary counts its own share. Where boundaries overlap, these add up to more than the totals above.");
+        return t;
+    }
+
+    private static SummaryTable StructuresByBoundary(string u, List<string> areas, List<ExportRow> structures)
+    {
+        var t = new SummaryTable("Structures by boundary, style and type");
+        t.Headers.AddRange(["Boundary", "Category", "Style", "Type", "Count", $"Total Depth ({u})"]);
+        foreach (var area in areas)
+        {
+            var inArea = structures.Where(r => r.BoundaryShares.ContainsKey(area)).ToList();
+            var groups = inArea
+                .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Type = Str(r, "PartFamilyName") })
+                .OrderBy(g => CategoryOrder(g.Key.Cat)).ThenBy(g => g.Key.Style).ThenBy(g => g.Key.Type);
+            foreach (var g in groups)
+                t.Rows.Add([area, g.Key.Cat, g.Key.Style, g.Key.Type, g.Count(),
+                            g.Sum(r => Num(r, "Depth (Rim to Sump)") ?? 0)]);
+            t.BoldRows.Add(t.Rows.Count);
+            t.Rows.Add([area + " total", null, null, null, inArea.Count, inArea.Sum(r => Num(r, "Depth (Rim to Sump)") ?? 0)]);
         }
         return t;
     }

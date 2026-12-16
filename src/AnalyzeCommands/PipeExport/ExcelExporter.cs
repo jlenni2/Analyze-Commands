@@ -148,8 +148,9 @@ public static class ExcelExporter
 
         ApplyNumberFormats(ws, sheet, columns);
 
-        // Freeze the header row and the Category/Network/Name columns, add filter arrows.
-        ws.SheetView.Freeze(1, 3);
+        // Freeze the header row and every column up to Name, add filter arrows.
+        int nameCol = columns.FindIndex(c => c.Equals("Name", StringComparison.OrdinalIgnoreCase)) + 1;
+        ws.SheetView.Freeze(1, Math.Max(nameCol, 1));
         ws.Range(1, 1, sheet.Rows.Count + 1, columns.Count).SetAutoFilter();
         var xlColumns = ws.Columns(1, columns.Count);
         xlColumns.AdjustToContents();

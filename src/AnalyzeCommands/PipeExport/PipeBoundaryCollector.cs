@@ -14,8 +14,8 @@ using PressureAppurtenance = Autodesk.Civil.DatabaseServices.PressureAppurtenanc
 namespace AnalyzeCommands.PipeExport;
 
 /// <summary>
-/// Does the real work of PIPEBOUNDEXPORT: reads the boundary, finds every pipe network
-/// part in model space, clips pipes to the boundary, and fills an ExportResult.
+/// Does the real work of PIPEBOUNDEXPORT: reads the boundaries and exclusion areas, finds
+/// every pipe network part in model space, clips pipes to the boundaries, and fills an ExportResult.
 /// Everything is opened ForRead; nothing in the drawing is changed.
 /// </summary>
 public static class PipeBoundaryCollector
@@ -30,23 +30,37 @@ public static class PipeBoundaryCollector
         "StartStructureId", "EndStructureId", "StyleName",
     };
 
-    public static ExportResult Collect(Database db, Transaction tr, ObjectId boundaryId)
+    /// <summary>A boundary with its exclusions applied, for the per-boundary breakdown.</summary>
+    private sealed record NamedRegion(string Name, BoundaryRegion Region);
+
+    /// <param name="includeIds">Closed polylines to export inside.</param>
+    /// <param name="excludeIds">Closed polylines whose insides are cut out (may be empty).</param>
+    /// <param name="exportedIds">Filled with every exported part, so the command can highlight them.</param>
+    public static ExportResult Collect(Database db, Transaction tr, IReadOnlyList<ObjectId> includeIds,
+                                       IReadOnlyList<ObjectId> excludeIds, List<ObjectId> exportedIds)
     {
         var result = new ExportResult();
         var clock = Stopwatch.StartNew();
 
-        // ---- 1. Boundary -------------------------------------------------------
-        var pl = (Polyline)tr.GetObject(boundaryId, OpenMode.ForRead);
+        // ---- 1. Boundaries and exclusion areas ------------------------------------
         double arcPiece = ArcPieceInDrawingUnits(db.Insunits, result.Warnings);
         var units = UnitInfo.From(db.Insunits);
         result.LengthUnit = units.Length;
         result.SizeUnit = units.Size;
-        var boundary = PolylineBoundaryBuilder.Build(pl, arcPiece, out int arcPieces, out string? error);
-        if (boundary == null)
+
+        var areas = ReadBoundaries(includeIds, "Boundary", "Area", tr, arcPiece, result, out int arcPieces);
+        var exclusions = ReadBoundaries(excludeIds, "Exclusion", "Exclusion", tr, arcPiece, result, out int exclArcPieces);
+        if (areas.Count == 0)
         {
-            result.Warnings.Add(error ?? "Boundary could not be read.");
+            result.Warnings.Add("No usable boundary: every selected polyline was rejected.");
             return result;
         }
+
+        // EDU: One region for the totals (overlapping areas merge, so nothing counts twice),
+        // plus one region per area for the per-boundary breakdown. Exclusions cut into all of them.
+        var exclusionPolys = exclusions.Select(e => e.Poly).ToList();
+        var region = new BoundaryRegion(areas.Select(a => a.Poly).ToList(), exclusionPolys);
+        var perArea = areas.Select(a => new NamedRegion(a.Name, new BoundaryRegion([a.Poly], exclusionPolys))).ToList();
         double boundaryMs = clock.Elapsed.TotalMilliseconds;
 
         // ---- 2. Warn about xrefs (their networks live in another database) -----
@@ -94,7 +108,7 @@ public static class PipeBoundaryCollector
         foreach (var id in structureIds)
         {
             var s = (CivilStructure)tr.GetObject(id, OpenMode.ForRead);
-            structureInside[id] = boundary.Contains(Plan(s.Position));
+            structureInside[id] = region.Contains(Plan(s.Position));
         }
 
         // ---- 5. Gravity pipes ---------------------------------------------------
@@ -106,8 +120,8 @@ public static class PipeBoundaryCollector
         foreach (var id in gravityPipeIds)
         {
             var pipe = (CivilPipe)tr.GetObject(id, OpenMode.ForRead);
-            var row = BuildGravityPipeRow(pipe, boundary, tr, structureInside, units, out bool clipped);
-            if (row != null) pipeSheet.Rows.Add(row);
+            var row = BuildGravityPipeRow(pipe, region, perArea, tr, structureInside, units, out bool clipped);
+            if (row != null) { pipeSheet.Rows.Add(row); exportedIds.Add(id); }
             if (row != null && clipped) clippedCount++;
 
             Connect(connections, pipe.StartStructureId, pipe.Name, row != null);
@@ -134,9 +148,11 @@ public static class PipeBoundaryCollector
             row.Set(ColumnGroup.Computed, "Connected Pipes Fully Outside",
                     string.Join(", ", attached.Where(c => !c.Exported).Select(c => c.Pipe)));
 
+            AddPointShares(row, perArea, s.Position);
             PropertyHarvester.AddProperties(row, s, tr, HarvestSkip);
             PropertyHarvester.AddPartData(row, s);
             structureSheet.Rows.Add(row);
+            exportedIds.Add(id);
         }
 
         // ---- 7. Pressure pipes --------------------------------------------------
@@ -144,14 +160,14 @@ public static class PipeBoundaryCollector
         foreach (var id in pressurePipeIds)
         {
             var pp = (PressurePipe)tr.GetObject(id, OpenMode.ForRead);
-            var row = BuildPressurePipeRow(pp, boundary, tr, out bool clipped);
-            if (row != null) pressurePipeSheet.Rows.Add(row);
+            var row = BuildPressurePipeRow(pp, region, perArea, tr, out bool clipped);
+            if (row != null) { pressurePipeSheet.Rows.Add(row); exportedIds.Add(id); }
             if (row != null && clipped) clippedCount++;
         }
 
         // ---- 8. Fittings and appurtenances (point parts, center inside = exported)
-        var fittingSheet = BuildPointPartSheet("Fittings", fittingIds, boundary, tr);
-        var appurtenanceSheet = BuildPointPartSheet("Appurtenances", appurtenanceIds, boundary, tr);
+        var fittingSheet = BuildPointPartSheet("Fittings", fittingIds, region, perArea, tr, exportedIds);
+        var appurtenanceSheet = BuildPointPartSheet("Appurtenances", appurtenanceIds, region, perArea, tr, exportedIds);
 
         result.Sheets.AddRange(new[] { pipeSheet, structureSheet, pressurePipeSheet, fittingSheet, appurtenanceSheet });
 
@@ -159,12 +175,10 @@ public static class PipeBoundaryCollector
         result.Summary.Add(("Drawing", Path.GetFileName(db.Filename)));
         result.Summary.Add(("Exported", DateTime.Now.ToString("yyyy-MM-dd HH:mm")));
         result.Summary.Add(("Drawing units (INSUNITS)", db.Insunits.ToString()));
-        result.Summary.Add(("Boundary handle", pl.Handle.ToString()));
-        result.Summary.Add(("Boundary area", pl.Area));
-        result.Summary.Add(("Boundary perimeter", pl.Length));
-        result.Summary.Add(("Boundary vertices after arc split", boundary.VertexCount));
+        result.Summary.Add(("Boundaries", areas.Count));
+        result.Summary.Add(("Exclusion areas", exclusions.Count));
         result.Summary.Add(("Arc split length", arcPiece));
-        result.Summary.Add(("Arc pieces created", arcPieces));
+        result.Summary.Add(("Arc pieces created", arcPieces + exclArcPieces));
         result.Summary.Add(("Gravity pipes exported", pipeSheet.Rows.Count));
         result.Summary.Add(("Structures exported", structureSheet.Rows.Count));
         result.Summary.Add(("Pressure pipes exported", pressurePipeSheet.Rows.Count));
@@ -179,7 +193,7 @@ public static class PipeBoundaryCollector
     // ========================================================================
     // Gravity pipe
     // ========================================================================
-    private static ExportRow? BuildGravityPipeRow(CivilPipe pipe, BoundaryPolygon boundary, Transaction tr,
+    private static ExportRow? BuildGravityPipeRow(CivilPipe pipe, BoundaryRegion boundary, List<NamedRegion> perArea, Transaction tr,
                                                   Dictionary<ObjectId, bool> structureInside, UnitInfo units,
                                                   out bool clipped)
     {
@@ -226,6 +240,8 @@ public static class PipeBoundaryCollector
         double? innerHeight = PropertyHarvester.TryGetDouble(pipe, "InnerHeight")
                               ?? PropertyHarvester.TryGetDouble(pipe, "InnerDiameterOrWidth");
         AddElevations(row, start.Z, end.Z, innerHeight, drawn, curved);
+        AddPipeShares(row, perArea, start, end, PropertyHarvester.TryGetDouble(pipe, "Length2D"),
+                      PropertyHarvester.TryGetDouble(pipe, "Length3D"), curved);
 
         PropertyHarvester.AddProperties(row, pipe, tr, HarvestSkip);
         PropertyHarvester.AddPartData(row, pipe);
@@ -235,7 +251,8 @@ public static class PipeBoundaryCollector
     // ========================================================================
     // Pressure pipe
     // ========================================================================
-    private static ExportRow? BuildPressurePipeRow(PressurePipe pp, BoundaryPolygon boundary, Transaction tr, out bool clipped)
+    private static ExportRow? BuildPressurePipeRow(PressurePipe pp, BoundaryRegion boundary, List<NamedRegion> perArea,
+                                                   Transaction tr, out bool clipped)
     {
         clipped = false;
         // Read by name so this compiles regardless of which pressure class declares them.
@@ -258,6 +275,8 @@ public static class PipeBoundaryCollector
         AddLengthPair(row, "Length2D", PropertyHarvester.TryGetDouble(pp, "Length2D"), drawn, curved);
         AddLengthPair(row, "Length3D", PropertyHarvester.TryGetDouble(pp, "Length3D"), drawn, curved);
         AddElevations(row, start.Value.Z, end.Value.Z, PropertyHarvester.TryGetDouble(pp, "InnerDiameter"), drawn, curved);
+        AddPipeShares(row, perArea, start.Value, end.Value, PropertyHarvester.TryGetDouble(pp, "Length2D"),
+                      PropertyHarvester.TryGetDouble(pp, "Length3D"), curved);
 
         PropertyHarvester.AddProperties(row, pp, tr, HarvestSkip);
         PropertyHarvester.AddPartData(row, pp);
@@ -267,7 +286,8 @@ public static class PipeBoundaryCollector
     // ========================================================================
     // Fittings / appurtenances
     // ========================================================================
-    private static ExportSheet BuildPointPartSheet(string name, List<ObjectId> ids, BoundaryPolygon boundary, Transaction tr)
+    private static ExportSheet BuildPointPartSheet(string name, List<ObjectId> ids, BoundaryRegion boundary,
+                                                   List<NamedRegion> perArea, Transaction tr, List<ObjectId> exportedIds)
     {
         var sheet = new ExportSheet(name);
         foreach (var id in ids)
@@ -279,9 +299,11 @@ public static class PipeBoundaryCollector
             var row = new ExportRow();
             AddKey(row, part, tr);
             row.Set(ColumnGroup.Computed, "Insertion Elevation", pos.Value.Z);
+            AddPointShares(row, perArea, pos.Value);
             PropertyHarvester.AddProperties(row, part, tr, HarvestSkip);
             PropertyHarvester.AddPartData(row, part);
             sheet.Rows.Add(row);
+            exportedIds.Add(id);
         }
         return sheet;
     }
@@ -289,6 +311,61 @@ public static class PipeBoundaryCollector
     // ========================================================================
     // Helpers
     // ========================================================================
+
+    /// <summary>
+    /// Read closed polylines into boundary polygons. Rejected ones (not closed, too few
+    /// vertices) become warnings instead of stopping the command.
+    /// </summary>
+    private static List<(string Name, BoundaryPolygon Poly)> ReadBoundaries(
+        IReadOnlyList<ObjectId> ids, string kind, string prefix, Transaction tr, double arcPiece,
+        ExportResult result, out int arcPieces)
+    {
+        arcPieces = 0;
+        var list = new List<(string Name, BoundaryPolygon Poly)>();
+        foreach (var id in ids)
+        {
+            if (tr.GetObject(id, OpenMode.ForRead) is not Polyline pl) continue;
+            var poly = PolylineBoundaryBuilder.Build(pl, arcPiece, out int pieces, out string? error);
+            if (poly == null)
+            {
+                result.Warnings.Add($"{kind} polyline (handle {pl.Handle}) skipped: {error}");
+                continue;
+            }
+            arcPieces += pieces;
+            // "Area 1 (C-BNDY)": pick order plus layer, so each area can be found in the drawing.
+            string name = $"{prefix} {list.Count + 1} ({pl.Layer})";
+            result.Boundaries.Add(new BoundaryInfo(name, kind, pl.Layer, pl.Handle.ToString(),
+                                                   pl.Area, pl.Length, poly.VertexCount));
+            list.Add((name, poly));
+        }
+        return list;
+    }
+
+    /// <summary>
+    /// Record how much of a pipe lies in each boundary on its own, and list those
+    /// boundaries in the row's Boundary column.
+    /// </summary>
+    private static void AddPipeShares(ExportRow row, List<NamedRegion> perArea, Point3d start, Point3d end,
+                                      double? length2D, double? length3D, bool curved)
+    {
+        foreach (var area in perArea)
+        {
+            var clip = area.Region.Clip(Plan(start), Plan(end));
+            if (clip.IsFullyOutside) continue;
+            // Curved pipes aren't clipped: full length when fully inside, otherwise left out.
+            double f = curved ? (clip.IsFullyInside ? 1 : 0) : clip.InsideFraction;
+            row.BoundaryShares[area.Name] = ((length2D ?? 0) * f, (length3D ?? 0) * f);
+        }
+        row.Set(ColumnGroup.Key, "Boundary", string.Join(", ", row.BoundaryShares.Keys));
+    }
+
+    /// <summary>Point parts (structures, fittings) belong to every boundary containing their center.</summary>
+    private static void AddPointShares(ExportRow row, List<NamedRegion> perArea, Point3d position)
+    {
+        foreach (var area in perArea)
+            if (area.Region.Contains(Plan(position))) row.BoundaryShares[area.Name] = (0, 0);
+        row.Set(ColumnGroup.Key, "Boundary", string.Join(", ", row.BoundaryShares.Keys));
+    }
 
     /// <summary>Category, Network, Name, Style and Handle: the first columns of every sheet.</summary>
     private static void AddKey(ExportRow row, DBObject part, Transaction tr)
