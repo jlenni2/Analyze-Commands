@@ -32,16 +32,12 @@ Overlapping boundaries count each part once in the totals; the per-boundary tabl
 - **Clipped values** sit next to the originals. Calculated cells are shaded yellow and carry an Excel note with the original value.
 - **Status** column: Inside, Clipped at start/end, Passes through, Multiple crossings; "(curved)" for curved pipes.
 - **Curved pipes** are clipped along their arc. The bend direction comes from a Bulge or center-point property
-  if Civil 3D exposes one, otherwise from the pipe's bounding box (`Curve Direction From` column). Low-confidence
+  if Civil 3D exposes one (gravity pipes: `Curve2d.Center`), otherwise from the pipe's bounding box (`Curve Direction From` column). Low-confidence
   cases are listed on the Summary.
 - **No location data**: northing/easting, points, stations and offsets are excluded. Connections are given as part names.
 - **Read-only**: everything is opened ForRead. The command compares `DBMOD` before and after and tells you to `UNDO` if the drawing was flagged as changed.
 - **Xrefs**: parts inside xrefs are not included; the command warns when xrefs are present.
 - **Arcs** in the boundary are split into 0.25 ft pieces (converted for metric drawings).
-
-### PIPECURVEINFO (diagnostic)
-Pick a pipe; lists every property and method Civil 3D exposes on it, and how the export resolves its curve.
-Command line only, nothing is written to a file.
 
 ## Build and load
 1. Open `src/AnalyzeCommands/AnalyzeCommands.csproj` in Visual Studio (or `dotnet build`).
@@ -57,7 +53,6 @@ and put the build output in its `Contents` folder.
 ```
 src/AnalyzeCommands/
   Commands/PipeBoundaryExportCommand.cs   The command: prompts, transaction, save dialog, messages
-  Commands/PipeCurveInfoCommand.cs        PIPECURVEINFO diagnostic
   PipeExport/
     PolylineBoundaryBuilder.cs   Polyline -> list of points (arcs split into short pieces)
     BoundaryPolygon.cs           Pure geometry: point-in-polygon and line clipping (no AutoCAD code)
@@ -81,11 +76,8 @@ ClosedXML's DLLs in the plugin folder.
 
 Comments marked `// EDU:` explain the concept behind a line of code, not just what it does.
 
-## Things to verify on the first test
-These depend on API details that couldn't be checked without Civil 3D:
-1. **Build**: the pressure-network type names (`PressurePipe`, `PressureFitting`, `PressureAppurtenance`) and DLL paths in the .csproj.
-2. **ClosedXML loads inside Civil 3D** without a `DocumentFormat.OpenXml` version conflict.
-3. **Inverts**: `Start Invert (calc)` should match Civil 3D's Start Invert on an unclipped pipe
-   (assumes pipe start/end points are at the centerline).
-4. **Curved detection**: straight pipes must not show as Curved (assumes `Length2D` runs between the pipe's start and end points).
-5. **Property sweep**: check that no location-type values slipped into the property columns.
+## Not yet verified
+- **Inverts**: `Start Invert (calc)` assumes pipe start/end points are at the centerline. Compare with
+  Civil 3D's Start Invert on one pipe.
+- **Pressure networks** (pressure pipes, fittings, appurtenances): no test drawing yet.
+- **Structure depths** need rims that follow a surface; with no reference surface the depth is just the sump elevation.
