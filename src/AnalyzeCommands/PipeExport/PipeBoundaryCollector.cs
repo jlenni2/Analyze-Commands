@@ -357,13 +357,15 @@ public static class PipeBoundaryCollector
     }
 
     /// <summary>
-    /// A curved pipe's plan length is longer than the straight distance between its ends.
-    /// Using that test avoids depending on a curved-pipe API property.
-    /// VERIFY on first test: assumes Length2D is measured between StartPoint and EndPoint.
-    /// If every pipe shows as curved, this assumption is wrong.
+    /// True for curved pipes. Gravity pipes report SubEntityType = "Curved" (confirmed in
+    /// the first test export). Parts without that property fall back to comparing plan
+    /// length with the straight distance between the ends: a curve is longer than its chord.
     /// </summary>
     private static bool IsCurved(DBObject pipe, Point3d start, Point3d end)
     {
+        object? subType = PropertyHarvester.TryGet<object>(pipe, "SubEntityType");
+        if (subType != null) return subType.ToString() == "Curved";
+
         double chord = Plan(start).DistanceTo(Plan(end));
         double? len = PropertyHarvester.TryGetDouble(pipe, "Length2D");
         if (len == null) return false;

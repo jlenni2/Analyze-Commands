@@ -29,6 +29,8 @@ public static class ExcelExporter
         {
             ws.Cell(r, 1).Value = label;
             SetValue(ws.Cell(r, 2), value);
+            if (value is double d && Math.Abs(d - Math.Round(d)) > 1e-9)
+                ws.Cell(r, 2).Style.NumberFormat.Format = "#,##0.00";
             r++;
         }
         if (result.Warnings.Count > 0)
@@ -71,6 +73,8 @@ public static class ExcelExporter
             }
         }
 
+        ApplyNumberFormats(ws, sheet, columns);
+
         // Freeze the header row and the Network/Name columns, add filter arrows.
         ws.SheetView.Freeze(1, 2);
         ws.Range(1, 1, sheet.Rows.Count + 1, columns.Count).SetAutoFilter();
@@ -101,6 +105,27 @@ public static class ExcelExporter
                     StringComparer.OrdinalIgnoreCase)
             .Select(kv => kv.Key)
             .ToList();
+    }
+
+    /// <summary>
+    /// Show decimals at 2 places. Slopes show as a percentage (0.005 -> 0.50%) so small
+    /// grades don't display as 0.00. Columns holding only whole numbers (counts) stay plain.
+    /// </summary>
+    private static void ApplyNumberFormats(IXLWorksheet ws, ExportSheet sheet, List<string> columns)
+    {
+        int lastRow = sheet.Rows.Count + 1;
+        for (int c = 0; c < columns.Count; c++)
+        {
+            bool hasFraction = sheet.Rows.Any(row =>
+                row.Cells.TryGetValue(columns[c], out var cell) &&
+                cell.Value is double d && Math.Abs(d - Math.Round(d)) > 1e-9);
+            if (!hasFraction) continue;
+
+            // EDU: A number format changes only how Excel DISPLAYS the value. The full
+            // precision is still stored, so sums and formulas on these cells stay exact.
+            string format = columns[c].Contains("Slope", StringComparison.OrdinalIgnoreCase) ? "0.00%" : "0.00";
+            ws.Range(2, c + 1, lastRow, c + 1).Style.NumberFormat.Format = format;
+        }
     }
 
     private static void SetValue(IXLCell cell, object? value)
