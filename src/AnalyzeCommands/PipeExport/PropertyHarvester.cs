@@ -24,6 +24,15 @@ public static class PropertyHarvester
         "Coordinate", "Latitude", "Longitude", "Point",
     };
 
+    // Internal Civil 3D bookkeeping flags: present on every part, never useful in a report.
+    private static readonly HashSet<string> Noise = new(StringComparer.Ordinal)
+    {
+        "IsCWSReferenceObject", "IsCWSSourceObject", "IsReadOnlyReferenceObject", "IsReferenceObject",
+        "IsReferenceStale", "IsReferenceSubObject", "IsReferenceValid", "IsUsed",
+        "FingerPrint", "ShowToolTip", "Folder", "Domain", "PartDef",
+        "ProfileViewPart", "SectionViewPart",
+    };
+
     /// <summary>Simple value types we can put straight into a cell.</summary>
     private static bool IsScalar(Type t) =>
         t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal) || t == typeof(DateTime);
@@ -43,7 +52,7 @@ public static class PropertyHarvester
             // Only properties Civil 3D defines. The AutoCAD Entity base adds dozens
             // of display settings (color, linetype, transparency...) that are noise here.
             if (prop.DeclaringType?.Namespace?.StartsWith("Autodesk.Civil", StringComparison.Ordinal) != true) continue;
-            if (skip.Contains(prop.Name) || IsLocation(prop.Name)) continue;
+            if (skip.Contains(prop.Name) || Noise.Contains(prop.Name) || IsLocation(prop.Name)) continue;
 
             var type = prop.PropertyType;
             bool isId = type == typeof(ObjectId);

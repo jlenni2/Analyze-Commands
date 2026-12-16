@@ -10,13 +10,16 @@ Pick a closed polyline. Every gravity and pressure network part inside it is exp
 
 | Sheet | Contents |
 |---|---|
-| Summary | Drawing, boundary info, counts, timings, warnings |
-| Pipes | Gravity pipes touching the boundary. Lengths and elevations clipped at the boundary |
-| Structures | Structures whose insertion point is inside |
-| Pressure Pipes | Same clipping as gravity pipes |
-| Fittings / Appurtenances | Parts whose insertion point is inside |
+| Summary | Quantity tables by utility (Storm / Sanitary / Water) and style: LF per pipe size, structure counts and depths, pressure parts. Then warnings and export details |
+| Pipes, Structures, Pressure Pipes, Fittings, Appurtenances | Readable report: chosen columns, plain headers, angles in degrees |
+| ... - All Data | Every property and part data field collected, for anything the report leaves out |
 
-- **Clipped values** sit next to the originals (`Length2D` and `Length2D (Clipped)`). Calculated cells carry an Excel note with the original value.
+The utility category comes from the **style name**, by keyword (`StyleClassifier.cs`). Styles that
+match nothing are listed under the first Summary table so the keywords can be extended.
+
+The export is saved to your Downloads folder as `<drawing>_PipeExport_<date>_<time>.xlsx`.
+
+- **Clipped values** sit next to the originals. Calculated cells are shaded yellow and carry an Excel note with the original value.
 - **Status** column: Inside, Clipped at start/end, Passes through, Multiple crossings, or Curved (curved pipes are flagged, not clipped).
 - **No location data**: northing/easting, points, stations and offsets are excluded. Connections are given as part names.
 - **Read-only**: everything is opened ForRead. The command compares `DBMOD` before and after and tells you to `UNDO` if the drawing was flagged as changed.
@@ -42,13 +45,18 @@ src/AnalyzeCommands/
     BoundaryPolygon.cs           Pure geometry: point-in-polygon and line clipping (no AutoCAD code)
     PipeBoundaryCollector.cs     Finds network parts, clips pipes, builds the rows
     PropertyHarvester.cs         Reflection: reads every Civil 3D property and part data field
+    StyleClassifier.cs           Style name -> Storm / Sanitary / Water (edit keywords here)
     ExportModel.cs               Plain data classes: rows, cells, sheets, result
+    ReportLayout.cs              Picks and renames columns for the readable report sheets
+    QuantitySummary.cs           Builds the Summary tables (grouping and totals)
     ExcelExporter.cs             Writes the result to .xlsx with ClosedXML (no AutoCAD code)
 ```
 
 Flow: **Command** → picks polyline → **Collector** (inside a read-only transaction) uses
 **BoundaryBuilder** + **BoundaryPolygon** for geometry and **PropertyHarvester** for values →
-produces an **ExportResult** → **ExcelExporter** writes it after the transaction is closed.
+produces an **ExportResult** → **ExcelExporter** (using **ReportLayout** and **QuantitySummary**)
+writes it after the transaction is closed. Plugin startup (`PluginInit.cs`) lets .NET find
+ClosedXML's DLLs in the plugin folder.
 
 Comments marked `// EDU:` explain the concept behind a line of code, not just what it does.
 

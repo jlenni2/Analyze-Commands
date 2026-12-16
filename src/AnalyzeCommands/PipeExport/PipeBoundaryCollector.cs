@@ -27,7 +27,7 @@ public static class PipeBoundaryCollector
     {
         "Name", "NetworkName", "NetworkId",
         "Length2D", "Length3D", "Length2DCenterToCenter", "Length3DCenterToCenter",
-        "StartStructureId", "EndStructureId",
+        "StartStructureId", "EndStructureId", "StyleName",
     };
 
     public static ExportResult Collect(Database db, Transaction tr, ObjectId boundaryId)
@@ -38,6 +38,9 @@ public static class PipeBoundaryCollector
         // ---- 1. Boundary -------------------------------------------------------
         var pl = (Polyline)tr.GetObject(boundaryId, OpenMode.ForRead);
         double arcPiece = ArcPieceInDrawingUnits(db.Insunits, result.Warnings);
+        var units = UnitInfo.From(db.Insunits);
+        result.LengthUnit = units.Length;
+        result.SizeUnit = units.Size;
         var boundary = PolylineBoundaryBuilder.Build(pl, arcPiece, out int arcPieces, out string? error);
         if (boundary == null)
         {
@@ -103,7 +106,7 @@ public static class PipeBoundaryCollector
         foreach (var id in gravityPipeIds)
         {
             var pipe = (CivilPipe)tr.GetObject(id, OpenMode.ForRead);
-            var row = BuildGravityPipeRow(pipe, boundary, tr, structureInside, out bool clipped);
+            var row = BuildGravityPipeRow(pipe, boundary, tr, structureInside, units, out bool clipped);
             if (row != null) pipeSheet.Rows.Add(row);
             if (row != null && clipped) clippedCount++;
 
@@ -120,6 +123,10 @@ public static class PipeBoundaryCollector
             var row = new ExportRow();
             AddKey(row, s, tr);
             row.Set(ColumnGroup.Computed, "Insertion Elevation", s.Position.Z);
+            double? rim = PropertyHarvester.TryGetDouble(s, "RimElevation");
+            double? sump = PropertyHarvester.TryGetDouble(s, "SumpElevation");
+            if (rim != null && sump != null)
+                row.Set(ColumnGroup.Computed, "Depth (Rim to Sump)", rim.Value - sump.Value);
 
             connections.TryGetValue(id, out var attached);
             attached ??= new();
@@ -173,7 +180,8 @@ public static class PipeBoundaryCollector
     // Gravity pipe
     // ========================================================================
     private static ExportRow? BuildGravityPipeRow(CivilPipe pipe, BoundaryPolygon boundary, Transaction tr,
-                                                  Dictionary<ObjectId, bool> structureInside, out bool clipped)
+                                                  Dictionary<ObjectId, bool> structureInside, UnitInfo units,
+                                                  out bool clipped)
     {
         clipped = false;
         var start = pipe.StartPoint;
@@ -197,6 +205,7 @@ public static class PipeBoundaryCollector
         AddKey(row, pipe, tr);
         row.Set(ColumnGroup.Key, "Status", StatusOf(drawn, curved));
         row.Set(ColumnGroup.Key, "Inside Spans", drawn.Spans.Count);
+        row.Set(ColumnGroup.Computed, "Size", GravityPipeSize(pipe, units));
 
         // Connections (names only, no coordinates).
         row.Set(ColumnGroup.Computed, "Start Structure", PropertyHarvester.NameOf(pipe.StartStructureId, tr));
@@ -244,6 +253,7 @@ public static class PipeBoundaryCollector
         AddKey(row, pp, tr);
         row.Set(ColumnGroup.Key, "Status", StatusOf(drawn, curved));
         row.Set(ColumnGroup.Key, "Inside Spans", drawn.Spans.Count);
+        row.Set(ColumnGroup.Computed, "Size", PropertyHarvester.TryGet<string>(pp, "PartSizeName"));
 
         AddLengthPair(row, "Length2D", PropertyHarvester.TryGetDouble(pp, "Length2D"), drawn, curved);
         AddLengthPair(row, "Length3D", PropertyHarvester.TryGetDouble(pp, "Length3D"), drawn, curved);
@@ -280,13 +290,16 @@ public static class PipeBoundaryCollector
     // Helpers
     // ========================================================================
 
-    /// <summary>Network, Name and Handle: the first columns of every sheet.</summary>
+    /// <summary>Category, Network, Name, Style and Handle: the first columns of every sheet.</summary>
     private static void AddKey(ExportRow row, DBObject part, Transaction tr)
     {
+        string? style = PropertyHarvester.TryGet<string>(part, "StyleName");
+        row.Set(ColumnGroup.Key, "Category", StyleClassifier.Classify(style));
         string? network = PropertyHarvester.TryGet<string>(part, "NetworkName")
                           ?? PropertyHarvester.NameOf(PropertyHarvester.TryGet<ObjectId>(part, "NetworkId"), tr);
         row.Set(ColumnGroup.Key, "Network", network);
         row.Set(ColumnGroup.Key, "Name", PropertyHarvester.TryGet<string>(part, "Name"));
+        row.Set(ColumnGroup.Key, "Style", style);
         // EDU: A handle is the object's permanent ID inside the DWG (it survives save/reopen,
         // unlike ObjectId). Type it into the command line after SELECT to find the object.
         row.Set(ColumnGroup.Key, "Handle", part.Handle.ToString());
@@ -400,6 +413,23 @@ public static class PipeBoundaryCollector
 
     private static PlanPoint Plan(Point3d p) => new(p.X, p.Y);
 
+    /// <summary>
+    /// Size label for a gravity pipe: 12" for round pipe, 48" x 24" for box or elliptical.
+    /// Converted from drawing units (feet) to inches, or meters to millimeters.
+    /// </summary>
+    private static string? GravityPipeSize(CivilPipe pipe, UnitInfo units)
+    {
+        double? width = PropertyHarvester.TryGetDouble(pipe, "InnerDiameterOrWidth");
+        double? height = PropertyHarvester.TryGetDouble(pipe, "InnerHeight");
+        if (width == null) return PropertyHarvester.TryGet<string>(pipe, "PartSizeName");
+
+        string shape = PropertyHarvester.TryGet<object>(pipe, "CrossSectionalShape")?.ToString() ?? "";
+        string w = units.FormatSize(width.Value);
+        bool round = shape.Contains("Circular", StringComparison.OrdinalIgnoreCase) || height == null
+                     || Math.Abs(height.Value - width.Value) < 1e-6;
+        return round ? w : $"{w} x {units.FormatSize(height!.Value)}";
+    }
+
     /// <summary>0.25 ft expressed in the drawing's units.</summary>
     private static double ArcPieceInDrawingUnits(UnitsValue units, List<string> warnings)
     {
@@ -433,4 +463,26 @@ internal static class PlanPointExtensions
     // DistanceTo were written inside PlanPoint itself.
     public static double DistanceTo(this PlanPoint a, PlanPoint b) =>
         Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y));
+}
+
+/// <summary>Unit labels and the conversion from drawing units to pipe-size units.</summary>
+internal sealed record UnitInfo(string Length, string Size, double ToSize)
+{
+    public static UnitInfo From(UnitsValue units) => units switch
+    {
+        // EDU: A switch EXPRESSION returns a value from the first matching arm.
+        // "_" is the catch-all arm: unknown or undefined units are treated as feet.
+        UnitsValue.Meters => new("m", "mm", 1000),
+        UnitsValue.Centimeters => new("cm", "mm", 10),
+        UnitsValue.Millimeters => new("mm", "mm", 1),
+        UnitsValue.Inches => new("in", "in", 1),
+        _ => new("ft", "in", 12),
+    };
+
+    /// <summary>12" or 300 mm, from a value in drawing units.</summary>
+    public string FormatSize(double drawingValue)
+    {
+        double v = Math.Round(drawingValue * ToSize, 1);
+        return Size == "in" ? $"{v:0.#}\"" : $"{v:0.#} mm";
+    }
 }

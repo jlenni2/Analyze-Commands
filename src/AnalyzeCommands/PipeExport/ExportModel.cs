@@ -31,6 +31,9 @@ public sealed class ExportSheet(string name)
     // the parameter is available throughout the class body without a separate field.
     public string Name { get; } = name;
     public List<ExportRow> Rows { get; } = new();
+
+    /// <summary>Fixed column order (report sheets). When null, columns are ordered by group.</summary>
+    public List<string>? ColumnOrder { get; set; }
 }
 
 /// <summary>Everything the command collected, ready to write.</summary>
@@ -39,4 +42,10 @@ public sealed class ExportResult
     public List<ExportSheet> Sheets { get; } = new();
     public List<(string Label, object? Value)> Summary { get; } = new();
     public List<string> Warnings { get; } = new();
+
+    /// <summary>Length unit label for headers ("ft" or "m").</summary>
+    public string LengthUnit { get; set; } = "ft";
+
+    /// <summary>Pipe size unit label ("in" or "mm").</summary>
+    public string SizeUnit { get; set; } = "in";
 }
