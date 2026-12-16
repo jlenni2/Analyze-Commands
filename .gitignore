@@ -1,0 +1,11 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+# Test drawings and exports stay local (may contain client data)
+*.dwg
+*.dwl
+*.dwl2
+*.bak
+*.xlsx
