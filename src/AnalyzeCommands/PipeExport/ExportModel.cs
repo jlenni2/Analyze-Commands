@@ -1,0 +1,42 @@
+namespace AnalyzeCommands.PipeExport;
+
+/// <summary>Which block of columns a value belongs to. The Excel writer puts the
+/// groups left to right in this order.</summary>
+public enum ColumnGroup
+{
+    Key = 0,        // name, handle, status: always first
+    Computed = 1,   // boundary results: clipped lengths, elevations at the cut
+    Property = 2,   // every readable Civil 3D property, found by reflection
+    PartData = 3,   // catalog part data fields
+}
+
+/// <summary>One cell: the value, plus an optional note (shown as an Excel comment).</summary>
+public readonly record struct ExportCell(ColumnGroup Group, object? Value, string? Note);
+
+/// <summary>One row of a sheet: one pipe, structure, fitting, etc.</summary>
+public sealed class ExportRow
+{
+    // EDU: A Dictionary looks values up by key (the column name) in constant time.
+    // Setting the same column twice simply overwrites it, so there are no duplicates.
+    public Dictionary<string, ExportCell> Cells { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+    public void Set(ColumnGroup group, string column, object? value, string? note = null) =>
+        Cells[column] = new ExportCell(group, value, note);
+}
+
+/// <summary>One worksheet's worth of rows.</summary>
+public sealed class ExportSheet(string name)
+{
+    // EDU: "(string name)" after the class name is a primary constructor (C# 12):
+    // the parameter is available throughout the class body without a separate field.
+    public string Name { get; } = name;
+    public List<ExportRow> Rows { get; } = new();
+}
+
+/// <summary>Everything the command collected, ready to write.</summary>
+public sealed class ExportResult
+{
+    public List<ExportSheet> Sheets { get; } = new();
+    public List<(string Label, object? Value)> Summary { get; } = new();
+    public List<string> Warnings { get; } = new();
+}
