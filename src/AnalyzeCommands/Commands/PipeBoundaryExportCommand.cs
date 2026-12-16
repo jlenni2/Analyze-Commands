@@ -74,26 +74,30 @@ public class PipeBoundaryExportCommand
             return;
         }
 
-        // ---- Ask where to save ---------------------------------------------------
-        var pso = new PromptSaveFileOptions("\nSave export as")
-        {
-            Filter = "Excel Workbook (*.xlsx)|*.xlsx",
-            InitialFileName = Path.GetFileNameWithoutExtension(doc.Name) + "_PipeExport.xlsx",
-        };
-        string? folder = Path.GetDirectoryName(db.Filename);
-        if (!string.IsNullOrEmpty(folder)) pso.InitialDirectory = folder;
-
-        var pfr = ed.GetFileNameForSave(pso);
-        if (pfr.Status != PromptStatus.OK) return;
+        // ---- Output path: Downloads folder, timestamped -------------------------
+        // Temporary: a save dialog comes back in a later version. The timestamp means a
+        // previous export that's still open in Excel never blocks a new one.
+        string downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+        string outPath = Path.Combine(downloads,
+            $"{Path.GetFileNameWithoutExtension(doc.Name)}_PipeExport_{DateTime.Now:yyyyMMdd_HHmmss}.xlsx");
 
         // ---- Write ----------------------------------------------------------------
         try
         {
-            ExcelExporter.Write(pfr.StringResult, result);
+            Directory.CreateDirectory(downloads);
+            ExcelExporter.Write(outPath, result);
+        }
+        // EDU: Catch order matters: FileNotFoundException is a kind of IOException, so the
+        // more specific one must come first or the general handler would swallow it.
+        catch (FileNotFoundException ex)
+        {
+            ed.WriteMessage($"\nA support DLL failed to load: {ex.FileName ?? ex.Message}" +
+                            $"\nMake sure every DLL from the build output folder is next to AnalyzeCommands.dll.");
+            return;
         }
         catch (IOException ex)
         {
-            ed.WriteMessage($"\nCould not write the file. Is it open in Excel? Close it and run the command again.\n({ex.Message})");
+            ed.WriteMessage($"\nCould not write {outPath}. Is a file with that name open in Excel?\n({ex.Message})");
             return;
         }
 
@@ -101,7 +105,7 @@ public class PipeBoundaryExportCommand
         foreach (var w in result.Warnings) ed.WriteMessage($"\nNote: {w}");
         foreach (var (label, value) in result.Summary.Where(s => s.Label.Contains("exported") || s.Label.StartsWith("Time")))
             ed.WriteMessage($"\n  {label}: {value}");
-        ed.WriteMessage($"\nExport saved: {pfr.StringResult}");
+        ed.WriteMessage($"\nExport saved: {outPath}");
 
         int dbmodAfter = Convert.ToInt32(AcApp.GetSystemVariable("DBMOD"));
         if (dbmodAfter != dbmodBefore)
