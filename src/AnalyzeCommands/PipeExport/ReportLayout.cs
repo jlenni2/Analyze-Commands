@@ -30,7 +30,7 @@ public static class ReportLayout
             ["Structures"] =
             [
                 Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"),
-                Copy("Type", "PartFamilyName"), Copy("Size", "PartSizeName"),
+                First("Type", "PartDescription", "PartFamilyName"), Copy("Size", "PartSizeName"),
                 Copy("Rim Elev", "RimElevation"), Copy("Sump Elev", "SumpElevation"),
                 Copy($"Depth ({u})", "Depth (Rim to Sump)"),
                 Copy("Connected Pipes"), Copy("Connected Pipes Fully Outside"),
@@ -72,13 +72,22 @@ public static class ReportLayout
     private static ReportColumn[] PointPartColumns() =>
     [
         Copy("Category"), Copy("Boundary"), Copy("Network"), Copy("Name"), Copy("Style"),
-        Copy("Type", "PartFamilyName"), Copy("Size", "PartSizeName"), Copy("Description"),
+        First("Type", "PartDescription", "PartFamilyName"), Copy("Size", "PartSizeName"), Copy("Description"),
         Copy("Insertion Elevation"), Copy("Handle"),
     ];
 
     /// <summary>Copy a raw column (value and note) under a new header.</summary>
     private static ReportColumn Copy(string header, string? source = null) =>
         new(header, row => row.Cells.TryGetValue(source ?? header, out var c) ? c : null);
+
+    /// <summary>The first of several raw columns that has a value (e.g. part description, else family name).</summary>
+    private static ReportColumn First(string header, params string[] sources) =>
+        new(header, row =>
+        {
+            foreach (var src in sources)
+                if (row.Cells.TryGetValue(src, out var c) && c.Value is not null && c.Value.ToString() != "") return c;
+            return null;
+        });
 
     /// <summary>
     /// Civil 3D stores angles in radians. Convert to degrees, 0 to 360.

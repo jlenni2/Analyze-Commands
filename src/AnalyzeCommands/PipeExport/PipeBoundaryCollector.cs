@@ -120,7 +120,7 @@ public static class PipeBoundaryCollector
         foreach (var id in gravityPipeIds)
         {
             var pipe = (CivilPipe)tr.GetObject(id, OpenMode.ForRead);
-            var row = BuildGravityPipeRow(pipe, region, perArea, tr, structureInside, units, out bool clipped);
+            var row = BuildGravityPipeRow(pipe, region, perArea, tr, structureInside, units, arcPiece, out bool clipped);
             if (row != null) { pipeSheet.Rows.Add(row); exportedIds.Add(id); }
             if (row != null && clipped) clippedCount++;
 
@@ -160,7 +160,7 @@ public static class PipeBoundaryCollector
         foreach (var id in pressurePipeIds)
         {
             var pp = (PressurePipe)tr.GetObject(id, OpenMode.ForRead);
-            var row = BuildPressurePipeRow(pp, region, perArea, tr, out bool clipped);
+            var row = BuildPressurePipeRow(pp, region, perArea, tr, arcPiece, out bool clipped);
             if (row != null) { pressurePipeSheet.Rows.Add(row); exportedIds.Add(id); }
             if (row != null && clipped) clippedCount++;
         }
@@ -195,16 +195,19 @@ public static class PipeBoundaryCollector
     // ========================================================================
     private static ExportRow? BuildGravityPipeRow(CivilPipe pipe, BoundaryRegion boundary, List<NamedRegion> perArea, Transaction tr,
                                                   Dictionary<ObjectId, bool> structureInside, UnitInfo units,
-                                                  out bool clipped)
+                                                  double arcPiece, out bool clipped)
     {
         clipped = false;
         var start = pipe.StartPoint;
         var end = pipe.EndPoint;
-        var drawn = boundary.Clip(Plan(start), Plan(end));
+        var shape = ShapeOf(pipe, start, end, arcPiece);
+        var drawn = shape.Clip(boundary);
 
         // Center-to-center line: structure center to structure center when both exist.
+        // Straight pipes only; a curved pipe's center-to-center path isn't a straight line.
         ClipResult cc = drawn;
-        if (TryStructurePosition(pipe.StartStructureId, tr, out var sPos) &&
+        if (!shape.Curved &&
+            TryStructurePosition(pipe.StartStructureId, tr, out var sPos) &&
             TryStructurePosition(pipe.EndStructureId, tr, out var ePos))
         {
             cc = boundary.Clip(Plan(sPos), Plan(ePos));
@@ -212,12 +215,12 @@ public static class PipeBoundaryCollector
 
         if (drawn.IsFullyOutside && cc.IsFullyOutside) return null;
 
-        bool curved = IsCurved(pipe, start, end);
+        bool curved = shape.Unresolved; // only curves we couldn't place stay unclipped
         clipped = !curved && !drawn.IsFullyInside;
 
         var row = new ExportRow();
         AddKey(row, pipe, tr);
-        row.Set(ColumnGroup.Key, "Status", StatusOf(drawn, curved));
+        SetStatus(row, drawn, shape);
         row.Set(ColumnGroup.Key, "Inside Spans", drawn.Spans.Count);
         row.Set(ColumnGroup.Computed, "Size", GravityPipeSize(pipe, units));
 
@@ -240,8 +243,8 @@ public static class PipeBoundaryCollector
         double? innerHeight = PropertyHarvester.TryGetDouble(pipe, "InnerHeight")
                               ?? PropertyHarvester.TryGetDouble(pipe, "InnerDiameterOrWidth");
         AddElevations(row, start.Z, end.Z, innerHeight, drawn, curved);
-        AddPipeShares(row, perArea, start, end, PropertyHarvester.TryGetDouble(pipe, "Length2D"),
-                      PropertyHarvester.TryGetDouble(pipe, "Length3D"), curved);
+        AddPipeShares(row, perArea, shape, PropertyHarvester.TryGetDouble(pipe, "Length2D"),
+                      PropertyHarvester.TryGetDouble(pipe, "Length3D"));
 
         PropertyHarvester.AddProperties(row, pipe, tr, HarvestSkip);
         PropertyHarvester.AddPartData(row, pipe);
@@ -252,7 +255,7 @@ public static class PipeBoundaryCollector
     // Pressure pipe
     // ========================================================================
     private static ExportRow? BuildPressurePipeRow(PressurePipe pp, BoundaryRegion boundary, List<NamedRegion> perArea,
-                                                   Transaction tr, out bool clipped)
+                                                   Transaction tr, double arcPiece, out bool clipped)
     {
         clipped = false;
         // Read by name so this compiles regardless of which pressure class declares them.
@@ -260,23 +263,24 @@ public static class PipeBoundaryCollector
         var end = TryGetPoint(pp, "EndPoint");
         if (start == null || end == null) return null;
 
-        var drawn = boundary.Clip(Plan(start.Value), Plan(end.Value));
+        var shape = ShapeOf(pp, start.Value, end.Value, arcPiece);
+        var drawn = shape.Clip(boundary);
         if (drawn.IsFullyOutside) return null;
 
-        bool curved = IsCurved(pp, start.Value, end.Value);
+        bool curved = shape.Unresolved;
         clipped = !curved && !drawn.IsFullyInside;
 
         var row = new ExportRow();
         AddKey(row, pp, tr);
-        row.Set(ColumnGroup.Key, "Status", StatusOf(drawn, curved));
+        SetStatus(row, drawn, shape);
         row.Set(ColumnGroup.Key, "Inside Spans", drawn.Spans.Count);
         row.Set(ColumnGroup.Computed, "Size", PropertyHarvester.TryGet<string>(pp, "PartSizeName"));
 
         AddLengthPair(row, "Length2D", PropertyHarvester.TryGetDouble(pp, "Length2D"), drawn, curved);
         AddLengthPair(row, "Length3D", PropertyHarvester.TryGetDouble(pp, "Length3D"), drawn, curved);
         AddElevations(row, start.Value.Z, end.Value.Z, PropertyHarvester.TryGetDouble(pp, "InnerDiameter"), drawn, curved);
-        AddPipeShares(row, perArea, start.Value, end.Value, PropertyHarvester.TryGetDouble(pp, "Length2D"),
-                      PropertyHarvester.TryGetDouble(pp, "Length3D"), curved);
+        AddPipeShares(row, perArea, shape, PropertyHarvester.TryGetDouble(pp, "Length2D"),
+                      PropertyHarvester.TryGetDouble(pp, "Length3D"));
 
         PropertyHarvester.AddProperties(row, pp, tr, HarvestSkip);
         PropertyHarvester.AddPartData(row, pp);
@@ -345,15 +349,15 @@ public static class PipeBoundaryCollector
     /// Record how much of a pipe lies in each boundary on its own, and list those
     /// boundaries in the row's Boundary column.
     /// </summary>
-    private static void AddPipeShares(ExportRow row, List<NamedRegion> perArea, Point3d start, Point3d end,
-                                      double? length2D, double? length3D, bool curved)
+    private static void AddPipeShares(ExportRow row, List<NamedRegion> perArea, PipeShape shape,
+                                      double? length2D, double? length3D)
     {
         foreach (var area in perArea)
         {
-            var clip = area.Region.Clip(Plan(start), Plan(end));
+            var clip = shape.Clip(area.Region);
             if (clip.IsFullyOutside) continue;
-            // Curved pipes aren't clipped: full length when fully inside, otherwise left out.
-            double f = curved ? (clip.IsFullyInside ? 1 : 0) : clip.InsideFraction;
+            // A curve we couldn't place isn't clipped: full length when fully inside, otherwise left out.
+            double f = shape.Unresolved ? (clip.IsFullyInside ? 1 : 0) : clip.InsideFraction;
             row.BoundaryShares[area.Name] = ((length2D ?? 0) * f, (length3D ?? 0) * f);
         }
         row.Set(ColumnGroup.Key, "Boundary", string.Join(", ", row.BoundaryShares.Keys));
@@ -371,12 +375,17 @@ public static class PipeBoundaryCollector
     private static void AddKey(ExportRow row, DBObject part, Transaction tr)
     {
         string? style = PropertyHarvester.TryGet<string>(part, "StyleName");
-        row.Set(ColumnGroup.Key, "Category", StyleClassifier.Classify(style));
         string? network = PropertyHarvester.TryGet<string>(part, "NetworkName")
                           ?? PropertyHarvester.NameOf(PropertyHarvester.TryGet<ObjectId>(part, "NetworkId"), tr);
+        var cls = StyleClassifier.ClassifyPart(style,
+            PropertyHarvester.TryGet<string>(part, "PartDescription"),
+            PropertyHarvester.TryGet<string>(part, "Description"),
+            network);
+        row.Set(ColumnGroup.Key, "Category", cls.Category, cls.Conflict);
         row.Set(ColumnGroup.Key, "Network", network);
         row.Set(ColumnGroup.Key, "Name", PropertyHarvester.TryGet<string>(part, "Name"));
         row.Set(ColumnGroup.Key, "Style", style);
+        row.Set(ColumnGroup.Computed, "Category From", cls.Source);
         // EDU: A handle is the object's permanent ID inside the DWG (it survives save/reopen,
         // unlike ObjectId). Type it into the command line after SELECT to find the object.
         row.Set(ColumnGroup.Key, "Handle", part.Handle.ToString());
@@ -444,6 +453,45 @@ public static class PipeBoundaryCollector
         if (clip.StartInside) return "Clipped at end";
         if (clip.EndInside) return "Clipped at start";
         return "Clipped - passes through";
+    }
+
+    /// <summary>
+    /// How a pipe is clipped: along its straight line, or along its arc.
+    /// </summary>
+    /// <param name="Clip">Clips this pipe against any boundary region.</param>
+    /// <param name="Curved">The pipe is curved in plan.</param>
+    /// <param name="Unresolved">Curved, but the bend direction couldn't be found, so it is not clipped.</param>
+    /// <param name="DirectionFrom">How the bend direction was found (for the curve column).</param>
+    private sealed record PipeShape(Func<BoundaryRegion, ClipResult> Clip, bool Curved, bool Unresolved, string? DirectionFrom);
+
+    private static PipeShape ShapeOf(Entity pipe, Point3d start, Point3d end, double arcPiece)
+    {
+        var s = Plan(start);
+        var e = Plan(end);
+        // EDU: A lambda ("r => ...") is a small inline function. Storing one in the record
+        // lets every caller clip the pipe the same way without knowing if it's straight or curved.
+        if (!IsCurved(pipe, start, end))
+            return new PipeShape(r => r.Clip(s, e), false, false, null);
+
+        var resolved = CurveResolver.Resolve(pipe, start, end);
+        if (resolved == null)
+            return new PipeShape(r => r.Clip(s, e), true, true, "Not found");
+
+        var arc = resolved.Arc;
+        string from = resolved.Source + (resolved.Uncertain ? " (uncertain - check)" : "");
+        return new PipeShape(r => arc.Clip(r.Clip, arcPiece), true, false, from);
+    }
+
+    /// <summary>Status column, plus the curve column for curved pipes.</summary>
+    private static void SetStatus(ExportRow row, ClipResult drawn, PipeShape shape)
+    {
+        string status = StatusOf(drawn, shape.Unresolved);
+        if (shape.Curved && !shape.Unresolved) status += " (curved)";
+        string? note = shape.Unresolved
+            ? "Curved pipe: its bend direction could not be determined, so it was not clipped."
+            : shape.Curved ? $"Curved pipe, clipped along its arc. Bend direction from: {shape.DirectionFrom}." : null;
+        row.Set(ColumnGroup.Key, "Status", status, note);
+        if (shape.Curved) row.Set(ColumnGroup.Computed, "Curve Direction From", shape.DirectionFrom);
     }
 
     /// <summary>

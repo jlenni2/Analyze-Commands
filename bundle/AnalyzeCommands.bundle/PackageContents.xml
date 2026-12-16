@@ -20,6 +20,7 @@
                     LoadOnAutoCADStartup="True">
       <Commands GroupName="ANALYZE">
         <Command Global="PIPEBOUNDEXPORT" Local="PIPEBOUNDEXPORT" />
+        <Command Global="PIPECURVEINFO" Local="PIPECURVEINFO" />
       </Commands>
     </ComponentEntry>
   </Components>

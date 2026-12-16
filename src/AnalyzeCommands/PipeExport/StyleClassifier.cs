@@ -1,8 +1,10 @@
 namespace AnalyzeCommands.PipeExport;
 
 /// <summary>
-/// Sorts a part into Storm, Sanitary or Water from its STYLE NAME.
-/// Edit the keyword lists below to match your company's style naming.
+/// Sorts a part into Storm, Sanitary or Water. Checks, in order: the style name, the part
+/// description (catalog family, e.g. "STRM - RCP"), the description, then the network name.
+/// The first one that matches a keyword decides. Edit the keyword lists below to match
+/// your company's naming.
 /// </summary>
 public static class StyleClassifier
 {
@@ -21,14 +23,47 @@ public static class StyleClassifier
         new(Storm,    Words: ["storm", "drainage", "drain", "culvert"],
                       Codes: ["SD", "STM", "STRM", "CULV"]),
         new(Sanitary, Words: ["sanitary", "sewer", "wastewater", "waste water", "force main"],
-                      Codes: ["SS", "SAN", "SSWR", "WW", "FM"]),
+                      Codes: ["SS", "SAN", "SSWR", "WW", "WWTR", "FM"]),
         new(Water,    Words: ["water", "potable", "domestic", "hydrant", "fire line"],
-                      Codes: ["WL", "WTR", "WM", "FH", "FL", "PW"]),
+                      Codes: ["WL", "WTR", "WATR", "WM", "FH", "FL", "PW"]),
     };
 
     // EDU: A "record" with a positional parameter list is a compact immutable data
     // class: the compiler writes the constructor and properties for you.
     private sealed record Rule(string Category, string[] Words, string[] Codes);
+
+    /// <summary>The category, which field decided it, and a note when the fields disagree.</summary>
+    public sealed record Classification(string Category, string Source, string? Conflict);
+
+    /// <summary>
+    /// Classify from several fields in priority order. Style wins over part description
+    /// because part families get reused across utilities (a storm pipe built from a
+    /// sewer family, for example); the conflict note flags those cases for review.
+    /// </summary>
+    public static Classification ClassifyPart(string? style, string? partDescription, string? description, string? network)
+    {
+        // EDU: An array of tuples keeps the priority order in one visible place.
+        (string Field, string? Text)[] fields =
+        [
+            ("Style", style), ("Part description", partDescription), ("Description", description), ("Network", network),
+        ];
+
+        string category = Unclassified, source = "None";
+        foreach (var (field, text) in fields)
+        {
+            string c = Classify(text);
+            if (c == Unclassified) continue;
+            category = c; source = field;
+            break;
+        }
+
+        // Flag a part description that points to a different utility than the deciding field.
+        string? conflict = null;
+        string descCategory = Classify(partDescription);
+        if (category != Unclassified && descCategory != Unclassified && descCategory != category)
+            conflict = $"{source} says {category}, but part description \"{partDescription}\" says {descCategory}.";
+        return new Classification(category, source, conflict);
+    }
 
     public static string Classify(string? styleName)
     {

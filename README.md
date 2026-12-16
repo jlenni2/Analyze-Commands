@@ -20,17 +20,28 @@ Every gravity and pressure network part inside is exported to an .xlsx file:
 | Pipes, Structures, Pressure Pipes, Fittings, Appurtenances | Readable report: chosen columns, plain headers, angles in degrees |
 | ... - All Data | Every property and part data field collected, for anything the report leaves out |
 
-The utility category comes from the **style name**, by keyword (`StyleClassifier.cs`). Styles that
-match nothing are listed under the first Summary table so the keywords can be extended.
+The utility category (Storm / Sanitary / Water) is found by keyword (`StyleClassifier.cs`), checking in order:
+**style name**, then **part description** (catalog family, e.g. `STRM - RCP`), then **description**, then
+**network name**. The first match decides. Parts whose part description points to a different utility than
+their style are flagged (note on the Category cell). Anything unmatched is listed on the Summary.
+
+Null structures stay on the Structures sheet but are not counted in the structure quantities.
 
 Overlapping boundaries count each part once in the totals; the per-boundary tables give each boundary its own share.
 
 - **Clipped values** sit next to the originals. Calculated cells are shaded yellow and carry an Excel note with the original value.
-- **Status** column: Inside, Clipped at start/end, Passes through, Multiple crossings, or Curved (curved pipes are flagged, not clipped).
+- **Status** column: Inside, Clipped at start/end, Passes through, Multiple crossings; "(curved)" for curved pipes.
+- **Curved pipes** are clipped along their arc. The bend direction comes from a Bulge or center-point property
+  if Civil 3D exposes one, otherwise from the pipe's bounding box (`Curve Direction From` column). Low-confidence
+  cases are listed on the Summary.
 - **No location data**: northing/easting, points, stations and offsets are excluded. Connections are given as part names.
 - **Read-only**: everything is opened ForRead. The command compares `DBMOD` before and after and tells you to `UNDO` if the drawing was flagged as changed.
 - **Xrefs**: parts inside xrefs are not included; the command warns when xrefs are present.
 - **Arcs** in the boundary are split into 0.25 ft pieces (converted for metric drawings).
+
+### PIPECURVEINFO (diagnostic)
+Pick a pipe; lists every property and method Civil 3D exposes on it, and how the export resolves its curve.
+Command line only, nothing is written to a file.
 
 ## Build and load
 1. Open `src/AnalyzeCommands/AnalyzeCommands.csproj` in Visual Studio (or `dotnet build`).
@@ -46,10 +57,13 @@ and put the build output in its `Contents` folder.
 ```
 src/AnalyzeCommands/
   Commands/PipeBoundaryExportCommand.cs   The command: prompts, transaction, save dialog, messages
+  Commands/PipeCurveInfoCommand.cs        PIPECURVEINFO diagnostic
   PipeExport/
     PolylineBoundaryBuilder.cs   Polyline -> list of points (arcs split into short pieces)
     BoundaryPolygon.cs           Pure geometry: point-in-polygon and line clipping (no AutoCAD code)
     BoundaryRegion.cs            Several boundaries + exclusion areas treated as one shape
+    PlanArc.cs                   Arc math for curved pipes: center, sampling, clipping (no AutoCAD code)
+    CurveResolver.cs             Finds which way a curved pipe bends (bulge, center point, or extents)
     PipeBoundaryCollector.cs     Finds network parts, clips pipes, builds the rows
     PropertyHarvester.cs         Reflection: reads every Civil 3D property and part data field
     StyleClassifier.cs           Style name -> Storm / Sanitary / Water (edit keywords here)

@@ -24,7 +24,11 @@ public static class QuantitySummary
     {
         string u = result.LengthUnit;
         var pipes = Rows(result, "Pipes");
-        var structures = Rows(result, "Structures");
+        // Null structures are placeholders (pipe bends and junctions), not things that get
+        // built, so they stay on the sheets but are left out of the structure counts.
+        var allStructures = Rows(result, "Structures");
+        var structures = allStructures.Where(r => Str(r, "PartType") != "StructNull").ToList();
+        int nullCount = allStructures.Count - structures.Count;
         var pressurePipes = Rows(result, "Pressure Pipes");
         var fittings = Rows(result, "Fittings");
         var appurtenances = Rows(result, "Appurtenances");
@@ -48,14 +52,32 @@ public static class QuantitySummary
             tables.Add(StructuresByBoundary(u, areaNames, structures));
         }
 
-        // Styles that matched no keyword, so the keyword lists can be extended.
-        var unclassified = pipes.Concat(structures).Concat(pressurePipes).Concat(fittings).Concat(appurtenances)
+        var everything = pipes.Concat(allStructures).Concat(pressurePipes).Concat(fittings).Concat(appurtenances).ToList();
+
+        // Parts no field could classify, so the keyword lists can be extended.
+        var unclassified = everything
             .Where(r => Str(r, "Category") == StyleClassifier.Unclassified)
-            .Select(r => Str(r, "Style") ?? "(no style)")
+            .Select(r => $"{Str(r, "Style") ?? "(no style)"} / {Str(r, "PartDescription") ?? "(no part description)"}")
             .Distinct().OrderBy(s => s).ToList();
         if (unclassified.Count > 0)
-            totals.Notes.Add($"Styles not recognized as Storm/Sanitary/Water: {string.Join(", ", unclassified)}. " +
-                                "Keywords are set in StyleClassifier.cs.");
+            totals.Notes.Add($"Not recognized as Storm/Sanitary/Water (style / part description): {string.Join("; ", unclassified)}. " +
+                             "Keywords are set in StyleClassifier.cs.");
+
+        // Parts whose style and part description point to different utilities.
+        var conflicts = everything.Where(r => r.Cells.TryGetValue("Category", out var c) && c.Note != null).ToList();
+        if (conflicts.Count > 0)
+            totals.Notes.Add($"{conflicts.Count} part(s) have a part description from a different utility than their style " +
+                             "(category taken from the style; hover the Category cell on the report sheets for details).");
+
+        if (nullCount > 0)
+            totals.Notes.Add($"{nullCount} null structure(s) (placeholders) are listed on the Structures sheet but not counted.");
+
+        // Curved pipes placed from the bounding box with low confidence.
+        var uncertain = pipes.Concat(pressurePipes)
+            .Where(r => (Str(r, "Curve Direction From") ?? "").Contains("uncertain"))
+            .Select(r => Str(r, "Name")).ToList();
+        if (uncertain.Count > 0)
+            totals.Notes.Add($"Curved pipes whose bend direction is uncertain (check their clipped lengths): {string.Join(", ", uncertain)}.");
         return tables;
     }
 
@@ -112,7 +134,7 @@ public static class QuantitySummary
         t.Notes.Add("Pipe counts include pipes that are only partly inside the boundary.");
         var excluded = pipes.Concat(pressurePipes).Where(r => Lengths(r).Excluded).Select(r => Str(r, "Name")).ToList();
         if (excluded.Count > 0)
-            t.Notes.Add($"Curved pipes crossing the boundary are counted but their length is left out: {string.Join(", ", excluded)}.");
+            t.Notes.Add($"Curved pipes crossing the boundary whose bend direction could not be found are counted, but their length is left out: {string.Join(", ", excluded)}.");
         return t;
     }
 
@@ -148,7 +170,7 @@ public static class QuantitySummary
         t.Headers.AddRange(["Category", "Style", "Type", "Size", "Count", $"Total Depth ({u})", $"Max Depth ({u})"]);
 
         var groups = structures
-            .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Type = Str(r, "PartFamilyName"), Size = Str(r, "PartSizeName") })
+            .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Type = TypeOf(r), Size = Str(r, "PartSizeName") })
             .OrderBy(g => CategoryOrder(g.Key.Cat)).ThenBy(g => g.Key.Style).ThenBy(g => g.Key.Type).ThenBy(g => g.Key.Size);
 
         foreach (var g in groups)
@@ -178,7 +200,7 @@ public static class QuantitySummary
             .GroupBy(x => new
             {
                 Cat = Str(x.Row, "Category"), Style = Str(x.Row, "Style"), x.Part,
-                Type = Str(x.Row, "PartFamilyName"), Size = Str(x.Row, "Size") ?? Str(x.Row, "PartSizeName"),
+                Type = TypeOf(x.Row), Size = Str(x.Row, "Size") ?? Str(x.Row, "PartSizeName"),
             })
             .OrderBy(g => CategoryOrder(g.Key.Cat)).ThenBy(g => g.Key.Style).ThenBy(g => g.Key.Part).ThenBy(g => g.Key.Size);
 
@@ -221,7 +243,7 @@ public static class QuantitySummary
         {
             var inArea = structures.Where(r => r.BoundaryShares.ContainsKey(area)).ToList();
             var groups = inArea
-                .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Type = Str(r, "PartFamilyName") })
+                .GroupBy(r => new { Cat = Str(r, "Category"), Style = Str(r, "Style"), Type = TypeOf(r) })
                 .OrderBy(g => CategoryOrder(g.Key.Cat)).ThenBy(g => g.Key.Style).ThenBy(g => g.Key.Type);
             foreach (var g in groups)
                 t.Rows.Add([area, g.Key.Cat, g.Key.Style, g.Key.Type, g.Count(),
@@ -246,6 +268,13 @@ public static class QuantitySummary
         double l2 = (curvedInside ? Num(r, "Length2D") : Num(r, "Length2D (Clipped)")) ?? 0;
         double l3 = (curvedInside ? Num(r, "Length3D") : Num(r, "Length3D (Clipped)")) ?? 0;
         return (l2, l3, false);
+    }
+
+    /// <summary>Part type label: the part description (e.g. "STRM - CURB INLET"), else the family name.</summary>
+    private static string? TypeOf(ExportRow r)
+    {
+        string? d = Str(r, "PartDescription");
+        return string.IsNullOrWhiteSpace(d) ? Str(r, "PartFamilyName") : d;
     }
 
     private static List<ExportRow> Rows(ExportResult r, string sheet) =>
