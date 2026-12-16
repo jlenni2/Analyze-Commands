@@ -401,20 +401,27 @@ public static class PipeBoundaryCollector
     /// <summary>0.25 ft expressed in the drawing's units.</summary>
     private static double ArcPieceInDrawingUnits(UnitsValue units, List<string> warnings)
     {
-        // EDU: Stacked case labels share one branch. "default" catches every other value.
-        // Feet and US survey feet differ by 2 parts per million, which doesn't matter here.
+        // EDU: A switch statement jumps to the case matching the value; "default" catches
+        // every value not listed.
         switch (units)
         {
-            case UnitsValue.Feet:
-            case UnitsValue.UsSurveyFeet: return ArcPieceFeet;
+            case UnitsValue.Feet: return ArcPieceFeet;
             case UnitsValue.Inches: return ArcPieceFeet * 12;
             case UnitsValue.Meters: return ArcPieceFeet * 0.3048;
             case UnitsValue.Centimeters: return ArcPieceFeet * 30.48;
             case UnitsValue.Millimeters: return ArcPieceFeet * 304.8;
-            default:
-                warnings.Add($"Drawing units are '{units}'; arc pieces assume feet (0.25).");
-                return ArcPieceFeet;
         }
+
+        // US survey feet: matched by name because the enum member's exact spelling differs
+        // from what was expected. Survey and international feet differ by 2 parts per
+        // million, which doesn't matter here.
+        string name = units.ToString();
+        if (name.Contains("Survey", StringComparison.OrdinalIgnoreCase) &&
+            (name.Contains("Feet", StringComparison.OrdinalIgnoreCase) || name.Contains("Foot", StringComparison.OrdinalIgnoreCase)))
+            return ArcPieceFeet;
+
+        warnings.Add($"Drawing units are '{units}'; arc pieces assume feet (0.25).");
+        return ArcPieceFeet;
     }
 }
 

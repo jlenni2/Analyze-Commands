@@ -47,6 +47,14 @@
     </Reference>
   </ItemGroup>
 
+  <!-- The Autodesk DLLs are built against the Windows Desktop framework (WPF/WinForms:
+       WindowsBase, System.Drawing, System.IO.Packaging...). Referencing it here lets the
+       build use the same .NET 10 versions AutoCAD loads, instead of older fallbacks
+       (that mismatch is what the MSB3277 warnings were about). -->
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.WindowsDesktop.App" />
+  </ItemGroup>
+
   <ItemGroup>
     <PackageReference Include="ClosedXML" Version="0.105.0" />
   </ItemGroup>
